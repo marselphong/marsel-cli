@@ -1,0 +1,133 @@
+name: Release CLI
+
+on:
+  push:
+    branches: [master, main]
+    paths:
+      - 'src/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+  workflow_dispatch:
+    inputs:
+      channel:
+        description: 'Release channel'
+        required: true
+        type: choice
+        options:
+          - preview
+          - stable
+      version:
+        description: 'Version tag (stable only, e.g. v0.1.0)'
+        required: false
+        type: string
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            asset: marsel-linux-x64
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            asset: marsel-linux-arm64
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            asset: marsel-windows-x64.exe
+          - os: windows-11-arm
+            target: aarch64-pc-windows-msvc
+            asset: marsel-windows-arm64.exe
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            asset: marsel-macos-arm64
+          - os: macos-15-intel
+            target: x86_64-apple-darwin
+            asset: marsel-macos-x64
+
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Build CLI
+        run: cargo build --release
+
+      - name: Rename binary
+        shell: bash
+        run: |
+          if [[ "${{ matrix.os }}" == *"windows"* ]]; then
+            cp target/release/marsel.exe ${{ matrix.asset }}
+          else
+            cp target/release/marsel ${{ matrix.asset }}
+            chmod +x ${{ matrix.asset }}
+          fi
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.asset }}
+          path: ${{ matrix.asset }}
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+
+      - name: Collect binaries
+        run: |
+          mkdir -p release
+          for dir in artifacts/*/; do
+            cp "$dir"* release/
+          done
+          ls -la release/
+
+      - name: Determine release tag
+        id: tag
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "${{ inputs.channel }}" = "stable" ]; then
+            echo "tag=${{ inputs.version }}" >> $GITHUB_OUTPUT
+            echo "prerelease=false" >> $GITHUB_OUTPUT
+            echo "name=Marsel CLI ${{ inputs.version }}" >> $GITHUB_OUTPUT
+          else
+            echo "tag=preview" >> $GITHUB_OUTPUT
+            echo "prerelease=true" >> $GITHUB_OUTPUT
+            echo "name=Marsel CLI (Preview)" >> $GITHUB_OUTPUT
+          fi
+
+      - name: Delete existing preview release
+        if: steps.tag.outputs.tag == 'preview'
+        run: |
+          gh release delete preview --yes --cleanup-tag 2>/dev/null || true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Create release
+        run: |
+          if [ "${{ steps.tag.outputs.prerelease }}" = "true" ]; then
+            gh release create ${{ steps.tag.outputs.tag }} \
+              --title "${{ steps.tag.outputs.name }}" \
+              --notes "Preview build from commit ${{ github.sha }}" \
+              --prerelease \
+              release/*
+          else
+            gh release create ${{ steps.tag.outputs.tag }} \
+              --title "${{ steps.tag.outputs.name }}" \
+              --notes "Stable release ${{ inputs.version }}" \
+              --latest \
+              release/*
+          fi
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

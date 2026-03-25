@@ -1,0 +1,74 @@
+name: 'Marsel Benchmark Upload'
+description: 'Upload benchmark results to Marsel for anomaly detection and trend visualization'
+inputs:
+  token:
+    description: 'Marsel API token (project-scoped)'
+    required: true
+  project-id:
+    description: 'Marsel project ID'
+    required: true
+  path:
+    description: 'Path to benchmark results (auto-detect if omitted)'
+    required: false
+  format:
+    description: 'Benchmark format override (auto-detect if omitted)'
+    required: false
+  url:
+    description: 'Marsel API base URL'
+    required: false
+    default: 'https://marsel-preview-web.salmonpond-2c1e56a4.centralus.azurecontainerapps.io'
+  channel:
+    description: 'CLI release channel (stable or preview)'
+    required: false
+    default: 'stable'
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Download Marsel CLI
+      shell: bash
+      run: |
+        # Determine asset name from runner platform
+        case "${{ runner.os }}-${{ runner.arch }}" in
+          Linux-X64)      ASSET="marsel-linux-x64" ;;
+          Linux-ARM64)    ASSET="marsel-linux-arm64" ;;
+          macOS-X64)      ASSET="marsel-macos-x64" ;;
+          macOS-ARM64)    ASSET="marsel-macos-arm64" ;;
+          Windows-X64)    ASSET="marsel-windows-x64.exe" ;;
+          Windows-ARM64)  ASSET="marsel-windows-arm64.exe" ;;
+          *) echo "::error::Unsupported platform: ${{ runner.os }}-${{ runner.arch }}"; exit 1 ;;
+        esac
+
+        # Determine download URL from channel
+        REPO="marselphong/marsel-cli"
+        if [ "${{ inputs.channel }}" = "preview" ]; then
+          URL="https://github.com/$REPO/releases/download/preview/$ASSET"
+        else
+          URL="https://github.com/$REPO/releases/latest/download/$ASSET"
+        fi
+
+        echo "Downloading Marsel CLI from: $URL"
+        curl -fsSL -o marsel-bin "$URL"
+        chmod +x marsel-bin
+
+        # Add to PATH
+        INSTALL_DIR="$HOME/.marsel/bin"
+        mkdir -p "$INSTALL_DIR"
+        mv marsel-bin "$INSTALL_DIR/marsel"
+        echo "$INSTALL_DIR" >> "$GITHUB_PATH"
+
+    - name: Upload benchmark results
+      shell: bash
+      env:
+        MARSEL_TOKEN: ${{ inputs.token }}
+        MARSEL_PROJECT_ID: ${{ inputs.project-id }}
+        MARSEL_URL: ${{ inputs.url }}
+      run: |
+        ARGS=""
+        if [ -n "${{ inputs.path }}" ]; then
+          ARGS="$ARGS ${{ inputs.path }}"
+        fi
+        if [ -n "${{ inputs.format }}" ]; then
+          ARGS="$ARGS --format ${{ inputs.format }}"
+        fi
+        marsel upload --url "$MARSEL_URL" --token "$MARSEL_TOKEN" --project-id "$MARSEL_PROJECT_ID" $ARGS
